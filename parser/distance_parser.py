@@ -1,5 +1,4 @@
 import aiohttp
-import json
 import logging
 import re
 import ssl
@@ -9,13 +8,13 @@ from typing import Any
 from docx import Document
 import io
 
+from parser.cache_io import read_json, validate_json, write_json
 from tools.retry import retry as _retry
 
 logger = logging.getLogger(__name__)
 
 DISTANCE_PAGE_URL = "https://ndtp.by/distance-learning/"
 
-_dists_data: list[dict[str, Any]] = []
 _dists_data_path: str | None = None
 
 
@@ -141,28 +140,19 @@ async def parse_distance_docx(url: str) -> list[dict[str, Any]]:
 
 
 def save_dists_data(data: list[dict[str, Any]]):
-    global _dists_data
-    _dists_data = data
     if not _dists_data_path:
         return
-    with open(_dists_data_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+    write_json(_dists_data_path, data)
     logger.info(f"Saved {len(data)} distance students to {_dists_data_path}")
 
 
 def load_dists_data() -> list[dict[str, Any]]:
-    global _dists_data
-    if _dists_data_path:
-        try:
-            with open(_dists_data_path, "r", encoding="utf-8") as f:
-                _dists_data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            _dists_data = []
-    return _dists_data
+    data = read_json(_dists_data_path, [])
+    return data if isinstance(data, list) else []
 
 
 def get_distance_students() -> list[dict[str, Any]]:
-    return _dists_data
+    return load_dists_data()
 
 
 async def parse_and_save_distance():
@@ -181,4 +171,7 @@ async def parse_and_save_distance():
 def init_distance_parser(data_path: str):
     global _dists_data_path
     _dists_data_path = data_path
-    load_dists_data()
+    try:
+        validate_json(data_path)
+    except FileNotFoundError:
+        pass

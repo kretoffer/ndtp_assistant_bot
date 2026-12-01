@@ -11,6 +11,7 @@ import ssl
 import certifi
 
 from notify_users import notify_all_users
+from parser.cache_io import read_json, validate_json, write_json
 from parser.districts_info_parser import parse_educational_directions
 from tools.retry import retry as _retry
 
@@ -26,16 +27,15 @@ def _normalize_shift_name(name: str) -> str:
     return name
 
 
-_old_data_path = None
-_districts_data_path = None
-_dopusheni_data_path = None
-_spiski_data_path = None
-_districts_info_path = None
+_old_data_path: str | None = None
+_districts_data_path: str | None = None
+_dopusheni_data_path: str | None = None
+_spiski_data_path: str | None = None
+_districts_info_path: str | None = None
+
+# Only the small schedule list is kept in memory. The large parsed lists are
+# read from their JSON cache on demand so an idle bot does not hold them.
 old_data: list = []
-districts: dict = {}
-dopusheni: dict = {}
-spiski: dict = {}
-districts_info: dict = {}
 
 DOC_NAME = "Положение об образовательной смене"
 SPISKI_DOPUSCHENNYH_START_WITH = "Списочный состав участников, допущенных ко второму этапу"
@@ -54,83 +54,72 @@ async def fetch(url):
 async def init_parser(old_data_path: str, districts_data_path: str, dopusheni_data_path: str, spiski_data_path: str,\
                       districts_info_path):
     global _old_data_path, _districts_data_path, _dopusheni_data_path, _spiski_data_path, _districts_info_path,\
-            old_data, districts, dopusheni, spiski, districts_info
+            old_data
     _old_data_path = old_data_path
     _districts_data_path = districts_data_path
     _dopusheni_data_path = dopusheni_data_path
     _spiski_data_path = spiski_data_path
     _districts_info_path = districts_info_path
+
     try:
-        with open(old_data_path, "r+", encoding="utf-8") as f:
+        with open(old_data_path, "r", encoding="utf-8") as f:
             old_data = json.load(f)["schedule"]
     except FileNotFoundError:
         old_data = await parse()
         save_old_data()
+
+    # Validate the caches at startup, then let them go: handlers read only
+    # the shift they need straight from disk.
     try:
-        with open(districts_data_path, "r+", encoding="utf-8") as f:
-            districts = json.load(f)
+        validate_json(districts_data_path)
     except FileNotFoundError:
-        districts = await parse_all_districts()
-        save_districts_data()
+        save_districts_data(await parse_all_districts())
+
     try:
-        with open(dopusheni_data_path, "r+", encoding="utf-8") as f:
-            dopusheni = json.load(f)
+        validate_json(dopusheni_data_path)
     except FileNotFoundError:
-        dopusheni = await parse_all_spiski(SPISKI_DOPUSCHENNYH_START_WITH, False)
-        save_dopusheni_data()
+        save_dopusheni_data(await parse_all_spiski(SPISKI_DOPUSCHENNYH_START_WITH, False))
+
     try:
-        with open(spiski_data_path, "r+", encoding="utf-8") as f:
-            spiski = json.load(f)
+        validate_json(spiski_data_path)
     except FileNotFoundError:
-        spiski = await parse_all_spiski(SPISKI_START_WITH, True)
-        save_spiski_data()
+        save_spiski_data(await parse_all_spiski(SPISKI_START_WITH, True))
+
     try:
-        with open(_districts_info_path, "r+", encoding="utf-8") as f:
-            districts_info = json.load(f)
+        validate_json(districts_info_path)
     except FileNotFoundError:
-        districts_info = await parse_educational_directions()
-        save_districts_info()
+        save_districts_info(await parse_educational_directions())
 
     from tools.competition import recalculate as recalculate_competition
     recalculate_competition()
 
 
 def save_old_data():
-    if not _old_data_path:
-        raise FileExistsError("No old data path")
-    with open(_old_data_path, "w", encoding="utf-8") as f:
-        json.dump({"schedule": old_data}, f, indent=4, ensure_ascii=False)
+    write_json(_old_data_path, {"schedule": old_data})
 
 
-def save_dopusheni_data():
-    if not _dopusheni_data_path:
-        raise FileExistsError("No data path")
-    with open(_dopusheni_data_path, "w", encoding="utf-8") as f:
-        json.dump(dopusheni, f, indent=4, ensure_ascii=False)
+def save_dopusheni_data(data: dict | None = None):
+    if data is None:
+        data = read_json(_dopusheni_data_path, {})
+    write_json(_dopusheni_data_path, data)
 
 
-def save_spiski_data():
-    if not _spiski_data_path:
-        raise FileExistsError("No data path")
-    with open(_spiski_data_path, "w", encoding="utf-8") as f:
-        json.dump(spiski, f, indent=4, ensure_ascii=False)
+def save_spiski_data(data: dict | None = None):
+    if data is None:
+        data = read_json(_spiski_data_path, {})
+    write_json(_spiski_data_path, data)
 
 
-def save_districts_data():
-    if not _districts_data_path:
-        raise FileExistsError("No data path")
-    with open(_districts_data_path, "w", encoding="utf-8") as f:
-        json.dump(districts, f, indent=4, ensure_ascii=False)
+def save_districts_data(data: dict | None = None):
+    if data is None:
+        data = read_json(_districts_data_path, {})
+    write_json(_districts_data_path, data)
 
 
 def save_districts_info(info: dict | None = None):
-    global districts_info
-    info = info if info else districts_info
-    districts_info = info
-    if not _districts_info_path:
-        raise FileExistsError("No data path")
-    with open(_districts_info_path, "w", encoding="utf-8") as f:
-        json.dump(info, f, indent=4, ensure_ascii=False)
+    if info is None:
+        info = read_json(_districts_info_path, {})
+    write_json(_districts_info_path, info)
 
 
 async def parse() -> list:
@@ -295,7 +284,6 @@ def compare(new_data: list):
 
 
 async def parse_and_compare(bot: Bot):
-    global districts
     new_data = await parse()
     if not new_data:
         logger.warning("Parse returned empty data, skipping comparison")
@@ -304,8 +292,7 @@ async def parse_and_compare(bot: Bot):
     logger.info(f"Changes: {changes}")
     if changes:
         await notify_all_users(bot, *changes)
-        districts = await parse_all_districts()
-        save_districts_data()
+        save_districts_data(await parse_all_districts())
 
 
 async def parse_district(url: str) -> dict:
@@ -517,42 +504,56 @@ async def parse_all_spiski(start_with: str, is_spiski = False):
 
 
 async def parse_new_spisok(url: str, shift_name: str, is_spiski = False):
-    spisok = spiski if is_spiski else dopusheni
-    spisok[shift_name] = await parse_spisok(url, is_spiski)
-    save_dopusheni_data()
-    save_spiski_data()
+    spisok = await parse_spisok(url, is_spiski)
+    if is_spiski:
+        data = read_json(_spiski_data_path, {})
+        data[shift_name] = spisok
+        save_spiski_data(data)
+    else:
+        data = read_json(_dopusheni_data_path, {})
+        data[shift_name] = spisok
+        save_dopusheni_data(data)
     from tools.competition import recalculate as recalculate_competition
     recalculate_competition()
-    return spisok[shift_name]
+    return spisok
 
 
 def get_old_data() -> list:
     return old_data
 
 
+def _read_dict(path: str | None) -> dict:
+    data = read_json(path, {})
+    return data if isinstance(data, dict) else {}
+
+
 def get_districts(name: str | None = None) -> dict:
+    data = _read_dict(_districts_data_path)
     if name:
-        result = districts.get(name)
+        result = data.get(name)
         return result if result is not None else {}
-    return districts
+    return data
 
 
 def get_dopusheni(name: str | None = None) -> dict:
+    data = _read_dict(_dopusheni_data_path)
     if name:
-        result = dopusheni.get(name)
+        result = data.get(name)
         return result if result is not None else {}
-    return dopusheni
+    return data
 
 
 def get_spiski(name: str | None = None) -> dict:
+    data = _read_dict(_spiski_data_path)
     if name:
-        result = spiski.get(name)
+        result = data.get(name)
         return result if result is not None else {}
-    return spiski
+    return data
 
 
 def get_districts_info(name: str | None = None) -> dict:
+    data = _read_dict(_districts_info_path)
     if name:
-        result = districts_info.get(name)
+        result = data.get(name)
         return result if result is not None else {}
-    return districts_info
+    return data

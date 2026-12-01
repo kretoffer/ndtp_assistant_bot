@@ -169,7 +169,7 @@ async def process_search_query(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    _store_search(message.from_user.id, shift_index, query, results, total)
+    _store_search(message.from_user.id, shift_index, query, total)
 
     page = 0
     chunk = results[:PAGE_SIZE]
@@ -192,19 +192,34 @@ async def search_page_handler(callback: CallbackQuery):
         await callback.answer()
         return
 
-    _update_page(user_id, page)
-
-    total = entry["total"]
     shift_index = entry["shift_index"]
     query = entry["query"]
 
+    shifts = get_old_data()
     if shift_index is not None:
-        shift_names = [get_old_data()[shift_index]["name"]]
+        if shift_index >= len(shifts):
+            await callback.message.answer("Результаты поиска устарели. Начните поиск заново.")
+            await callback.answer()
+            return
+        shift_name = shifts[shift_index]["name"]
+        shift_names = [shift_name]
     else:
-        shift_names = [s["name"] for s in get_old_data()]
+        shift_name = None
+        shift_names = [s["name"] for s in shifts]
+
+    # Recompute instead of keeping thousands of parsed persons in a cache.
+    results, total = search_persons(query, shift_name=shift_name, lists="all")
+    if total == 0:
+        await callback.message.answer("Результаты поиска устарели. Начните поиск заново.")
+        await callback.answer()
+        return
+
+    pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    page = min(page, pages - 1)
+    _update_page(user_id, page)
 
     start = page * PAGE_SIZE
-    chunk = entry["results"][start:start + PAGE_SIZE]
+    chunk = results[start:start + PAGE_SIZE]
 
     text = _build_search_text(query, total, chunk, page, shift_names)
     markup = _build_search_markup(shift_index, total, page, chunk, start)
@@ -228,16 +243,29 @@ async def profile_handler(callback: CallbackQuery):
         await callback.answer()
         return
 
-    if idx >= len(entry["results"]):
+    shift_index = entry["shift_index"]
+    query = entry["query"]
+    shifts = get_old_data()
+    if shift_index is not None:
+        if shift_index >= len(shifts):
+            await callback.message.answer("Результаты поиска устарели. Начните поиск заново.")
+            await callback.answer()
+            return
+        shift_name = shifts[shift_index]["name"]
+    else:
+        shift_name = None
+
+    results, _ = search_persons(query, shift_name=shift_name, lists="all")
+    if idx >= len(results):
         await callback.answer("Ошибка: результат не найден.")
         return
 
-    result = entry["results"][idx]
+    result = results[idx]
     person = result["person"]
     surname = person.get("surname") or "?"
     name = person.get("name") or "?"
 
-    shift_names = [s["name"] for s in get_old_data()]
+    shift_names = [s["name"] for s in shifts]
     text = build_profile_text(surname, name)
     text += f"\n\n<i>Поиск проходил по спискам: {', '.join(html.escape(s) for s in shift_names)}</i>"
     back_page = entry.get("current_page", 0)

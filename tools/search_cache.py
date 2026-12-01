@@ -9,11 +9,12 @@ def setup(ttl: int):
     _ttl = ttl
 
 
-def store(user_id: int, shift_index: int | None, query: str, results: list, total: int, current_page: int = 0):
+def store(user_id: int, shift_index: int | None, query: str, total: int, current_page: int = 0):
+    # Only the query is kept. Search results are recomputed from the JSON
+    # caches on every page so the parsed lists never stay in memory.
     _cache[user_id] = {
         "shift_index": shift_index,
         "query": query,
-        "results": results,
         "total": total,
         "current_page": current_page,
         "timestamp": time.time(),
