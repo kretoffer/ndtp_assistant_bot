@@ -208,9 +208,17 @@ __marimo__/
 
 # Databases
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
 *.sqlite3
+*-wal
+*-shm
 data
 logs
+backups
+exports
 
 
 .DS_Store

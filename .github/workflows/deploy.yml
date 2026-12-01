@@ -1,14 +1,32 @@
-name: Deploy to SFTP
+name: Build and deploy
 
+# Pull requests: checks only, no image is published and nothing is deployed.
+# Push to main: checks, image build, GHCR publish, then the gated production
+# deploy through the restricted SSH gateway command `deploy ndtp_assistant_bot`.
 on:
+  pull_request:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# PR runs cancel their own outdated runs. Production deploys are serialized
+# separately at the job level.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'production-ndtp-assistant-bot' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.13"
 
 jobs:
-  deploy:
-    name: Deploy to SFTP
+  checks:
+    name: Lint and smoke checks
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,28 +34,200 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-          cache: 'pip'
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
 
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
 
-      - name: Run Ruff
-        run: ruff check
+      - name: Ruff
+        run: ruff check --no-fix .
 
-      - name: Run Pyright
+      - name: Pyright
         run: pyright
 
-      - name: Deploy via SFTP
-        uses: wangyucode/sftp-upload-action@v3
+      - name: Import and config smoke test (no real token)
+        env:
+          BOT_TOKEN: "000000:test-token"
+          ADMIN_ID: "1"
+        run: |
+          python - <<'PY'
+          import main  # noqa: F401
+          from config import load_config
+
+          config = load_config()
+          assert config.db_path == "data/database.db", config.db_path
+          assert config.data_dir == "data", config.data_dir
+          print("import and default config ok")
+          PY
+
+      - name: SQLite backup and verification smoke test
+        run: |
+          python - <<'PY'
+          import sqlite3
+          import tempfile
+          from pathlib import Path
+
+          import database
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              source = tmp_path / "database.db"
+              database.get_db_connection(str(source))
+              database.init_db(
+                  topic_names={"dates": "Dates", "spiski": "Lists"},
+                  group_settings={"voice_to_text": "Voice"},
+              )
+              database.add_user(1, "smoke")
+              database.add_group(-100)
+              database.close_db_connection()
+
+              # The same Backup API is used for the production export.
+              copy = tmp_path / "database.copy.db"
+              source_conn = sqlite3.connect(str(source), timeout=30)
+              copy_conn = sqlite3.connect(str(copy), timeout=30)
+              source_conn.backup(copy_conn)
+              source_conn.close()
+              copy_conn.close()
+
+              check = sqlite3.connect(str(copy), timeout=30)
+              assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+              assert check.execute("PRAGMA foreign_key_check").fetchall() == []
+              counts = {
+                  table: check.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                  for table in ("users", "subscriptions", "groups")
+              }
+              check.close()
+              assert counts["users"] == 1
+              assert counts["groups"] == 1
+              print("sqlite backup and verification ok:", counts)
+          PY
+
+  build:
+    name: Build and publish image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs:
+      - checks
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Image metadata
+        id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
         with:
-          host: ${{ secrets.SFTP_HOST }}
-          port: ${{ secrets.SFTP_PORT }}
-          username: ${{ secrets.SFTP_USERNAME }}
-          password: ${{ secrets.SFTP_PASSWORD }}
-          localDir: "./"
-          remoteDir: "/"
-          concurrency: 10
-          forceUpload: true
-          exclude: '.git, .git/**, .github, .github/**, README.md, LICENSE, .pre-commit-config.yaml, .gitignore'
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull image for verification
+        run: docker pull "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+
+      - name: Verify image runs unprivileged and contains no database
+        run: |
+          image="${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+          docker run --rm --entrypoint sh "$image" -c '
+            set -eu
+            uid="$(id -u)"
+            if [ "$uid" != "10001" ]; then
+              echo "unexpected container uid: $uid"
+              exit 1
+            fi
+            if [ -e /app/data/database.db ]; then
+              echo "database found inside the image"
+              exit 1
+            fi
+            if find /app -type f \( -name "*.db" -o -name "*.sqlite" -o -name "*.sqlite3" \) | grep -q .; then
+              echo "database file found inside the image"
+              exit 1
+            fi
+            echo "image check ok"
+          '
+
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Never run two production deploys at the same time.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Check deploy gate
+        id: gate
+        env:
+          PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+        run: |
+          {
+            echo "### Production deploy"
+            echo ""
+            echo "- image: \`${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${PRODUCTION_DEPLOY_ENABLED}" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "- deploy: enabled" >> "$GITHUB_STEP_SUMMARY"
+            echo "PRODUCTION_DEPLOY_ENABLED=true, deploying."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "- deploy: skipped (PRODUCTION_DEPLOY_ENABLED is not 'true')" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Production deploy skipped::Image published to GHCR, but PRODUCTION_DEPLOY_ENABLED is not 'true'. Enable the repository variable after the one-time SQLite import."
+          fi
+
+      - name: Deploy through the restricted SSH gateway
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+          # The deploy user only exposes the restricted gateway command.
+          # No SCP, no SFTP, no arbitrary shell commands.
+          ssh -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes \
+              -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+              -o ConnectTimeout=15 \
+              -i "$HOME/.ssh/id_ed25519" \
+              "$VPS_USER@$VPS_HOST" deploy ndtp_assistant_bot

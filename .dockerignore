@@ -1,0 +1,53 @@
+# Never send VCS metadata, local state or secrets to the Docker build context.
+.git
+.gitignore
+.github
+.dockerignore
+
+# Virtual environments and Python caches
+.venv
+venv
+__pycache__
+*.py[cod]
+*.pyo
+.ruff_cache
+.pytest_cache
+.mypy_cache
+
+# Local tooling state
+.opencode
+.idea
+.vscode
+.DS_Store
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# SQLite databases, sidecars, exports and backups never go into the image
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+data
+backups
+exports
+
+# Runtime artifacts
+logs
+
+# Not needed at runtime
+docs
+tests
+deploy
+README.md
+LICENSE
+*.md
+.pre-commit-config.yaml
+project.toml
+pyrightconfig.json

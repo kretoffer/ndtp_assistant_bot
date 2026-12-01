@@ -48,6 +48,26 @@
 - **GROQ AI:** Интеграция с GROQ для преобразования голосовых сообщений в текст
 
 
+## Production deployment
+
+Production запускается на VPS через Docker Compose и GitHub Actions
+(сборка в GHCR `ghcr.io/kretoffer/ndtp_assistant_bot`, деплой через
+ограниченную SSH-команду `deploy ndtp_assistant_bot`).
+
+Коротко:
+
+- образ: `python:3.13-slim-bookworm`, пользователь `10001:10001`, Long Polling;
+- база: SQLite в external Docker volume `ndtp-assistant-bot-sqlite-data`,
+  внутри контейнера `/data/database.db`;
+- секреты: `/opt/secrets/ndtp_assistant_bot.env` (mode 600), не в Git и не в образе;
+- Compose: `/opt/projects/ndtp_assistant_bot/compose.yaml` (root-owned);
+- первый деплой включается только после ручного импорта существующей базы;
+- обновления и откаты не удаляют volume.
+
+Полный runbook, включая перенос существующей SQLite-базы, проверку SHA-256,
+импорт в Docker volume, порядок первого запуска и откат:
+[docs/PRODUCTION_DEPLOY.md](docs/PRODUCTION_DEPLOY.md).
+
 ## 📄 Лицензия
 
 Этот проект распространяется под лицензией MIT. Подробности в файле [LICENSE](LICENSE).

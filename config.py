@@ -34,12 +34,13 @@ class Config:
     messages: Messages
     db_path: str = "data/database.db"
     log_path: str = "logs/log"
-    old_data_path = "data/old_data.json"
-    districts_data_path = "data/districts_data.json"
-    dopusheni_data_path = "data/dopusheni_data.json"
-    spiski_data_path = "data/spiski_data.json"
-    districts_info_path = "data/districts_info.json"
-    dists_data_path = "data/dists_data.json"
+    data_dir: str = "data"
+    old_data_path: str = "data/old_data.json"
+    districts_data_path: str = "data/districts_data.json"
+    dopusheni_data_path: str = "data/dopusheni_data.json"
+    spiski_data_path: str = "data/spiski_data.json"
+    districts_info_path: str = "data/districts_info.json"
+    dists_data_path: str = "data/dists_data.json"
     parsing_interval = 60
     districts_parsing_interval = 1800
     distance_parsing_interval = 3600
@@ -70,10 +71,19 @@ def load_config() -> Config:
     if not admin_id:
         raise ValueError("Haven't ADMIN_ID in .env")
     groq_api_key = os.getenv("GROQ_API_KEY", "")
+    data_dir = os.getenv("DATA_DIR", "data")
     return Config(
         token=token,
         admin_id=int(admin_id),
         groq_api_key=groq_api_key,
         messages=Messages(),
-        db_path=os.getenv("DB_PATH", "data/database.db"),
+        db_path=os.getenv("DB_PATH", os.path.join(data_dir, "database.db")),
+        log_path=os.getenv("LOG_PATH", "logs/log"),
+        data_dir=data_dir,
+        old_data_path=os.path.join(data_dir, "old_data.json"),
+        districts_data_path=os.path.join(data_dir, "districts_data.json"),
+        dopusheni_data_path=os.path.join(data_dir, "dopusheni_data.json"),
+        spiski_data_path=os.path.join(data_dir, "spiski_data.json"),
+        districts_info_path=os.path.join(data_dir, "districts_info.json"),
+        dists_data_path=os.path.join(data_dir, "dists_data.json"),
     )

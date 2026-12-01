@@ -1,0 +1,60 @@
+# Production Compose file for the Telegram bot.
+#
+# This file is an EXAMPLE. The real file is installed by the administrator as:
+#   /opt/projects/ndtp_assistant_bot/compose.yaml
+# and stays root-owned. GitHub Actions never writes to it.
+#
+# Long Polling only: no ports are published and no reverse proxy is involved.
+# The database and parser caches live in an EXTERNAL named volume that is
+# created during the one-time SQLite import. `docker compose down -v` cannot
+# remove an external volume, and a missing volume makes the deploy fail instead
+# of silently starting with an empty database.
+
+name: ndtp_assistant_bot
+
+services:
+  bot:
+    image: ghcr.io/kretoffer/ndtp_assistant_bot:latest
+    container_name: ndtp-assistant-bot
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+
+    # Runtime secrets. The file is created manually on the VPS with mode 600.
+    env_file:
+      - /opt/secrets/ndtp_assistant_bot.env
+
+    # Non-secret paths inside the container. The database filename is kept
+    # exactly as in the existing deployment.
+    environment:
+      DB_PATH: /data/database.db
+      DATA_DIR: /data
+      # Keep the previous deployment's local time: the daily reminder job runs
+      # at 12:00 local time. Change only if the old server used another zone.
+      TZ: Europe/Minsk
+
+    volumes:
+      - ndtp-assistant-bot-sqlite-data:/data
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    mem_limit: 384m
+    cpus: 0.50
+    pids_limit: 100
+
+    # aiogram handles SIGTERM and closes the polling session; stop_grace_period
+    # gives it time to finish.
+    stop_grace_period: 30s
+
+    # No healthcheck: a Telegram bot has no HTTP endpoint. Check the process
+    # state with `docker compose ps` and the logs with `docker compose logs`.
+    # Docker Engine already uses the `local` logging driver with rotation.
+
+volumes:
+  ndtp-assistant-bot-sqlite-data:
+    external: true
+    name: ndtp-assistant-bot-sqlite-data

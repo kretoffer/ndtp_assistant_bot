@@ -47,6 +47,9 @@ async def on_startup(dispatcher: Dispatcher):
 
 
 async def on_shutdown(dispatcher: Dispatcher):
+    scheduler = dispatcher.get("scheduler")
+    if scheduler is not None:
+        scheduler.shutdown(wait=False)
     close_db_connection()
 
 
@@ -92,6 +95,7 @@ async def main():
         check_and_send_reminders, "cron", args=(bot,), hour=12
     )
     scheduler.start()
+    dp["scheduler"] = scheduler
 
     await bot.delete_webhook(drop_pending_updates=False)
 
