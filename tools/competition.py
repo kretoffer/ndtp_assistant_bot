@@ -50,6 +50,25 @@ def _calculate_for_shift(shift_name: str, shifts: list, all_spiski: dict, all_do
     known_counts = {d: 0 for d in direction_names}
     new_count = 0
 
+    direction_match_cache: dict[str, str | None] = {}
+    enrolled_indexes: dict[str, dict[tuple[str, str], str]] = {}
+    for other_shift in other_shifts:
+        other_data = all_spiski.get(other_shift, {})
+        if not other_data:
+            continue
+        index: dict[tuple[str, str], str] = {}
+        for dir_name, enrolled in other_data.items():
+            if dir_name not in direction_match_cache:
+                direction_match_cache[dir_name] = _match_direction(dir_name, direction_names)
+            for ep in enrolled:
+                key = (
+                    _normalize(ep.get("surname", "")),
+                    _normalize(ep.get("name", "")),
+                )
+                if key[0] and key[1]:
+                    index.setdefault(key, dir_name)
+        enrolled_indexes[other_shift] = index
+
     for region, persons in dop.items():
         for p in persons:
             p_surname = _normalize(p.get("surname", ""))
@@ -60,22 +79,17 @@ def _calculate_for_shift(shift_name: str, shifts: list, all_spiski: dict, all_do
 
             found = False
             for other_shift in other_shifts:
-                other_data = all_spiski.get(other_shift, {})
-                if not other_data:
+                other_index = enrolled_indexes.get(other_shift)
+                if not other_index:
                     continue
-                for dir_name, enrolled in other_data.items():
-                    for ep in enrolled:
-                        if (_normalize(ep.get("surname", "")) == p_surname
-                                and _normalize(ep.get("name", "")) == p_name):
-                            matched = _match_direction(dir_name, direction_names)
-                            if matched:
-                                known_counts[matched] += 1
-                            found = True
-                            break
-                    if found:
-                        break
-                if found:
-                    break
+                dir_name = other_index.get((p_surname, p_name))
+                if dir_name is None:
+                    continue
+                matched = direction_match_cache.get(dir_name)
+                if matched:
+                    known_counts[matched] += 1
+                found = True
+                break
 
             if not found:
                 new_count += 1

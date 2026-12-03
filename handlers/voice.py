@@ -4,7 +4,6 @@ import tempfile
 
 from aiogram import Bot, Router, F
 from aiogram.types import Message
-from groq import Groq
 
 from config import Config
 from database import get_group_settings
@@ -46,6 +45,8 @@ async def handle_voice_message(message: Message, bot: Bot, config: Config):
         try:
             temp_path = tempfile.NamedTemporaryFile(suffix=suffix, delete=False).name
             await bot.download(file, destination=temp_path)
+
+            from groq import Groq
 
             client = Groq(api_key=config.groq_api_key)
             with open(temp_path, "rb") as f:

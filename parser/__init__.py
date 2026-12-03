@@ -1,18 +1,15 @@
-import aiohttp
 import json
 from bs4 import BeautifulSoup
 import io
 import re
-import pdfplumber
 import logging
 from aiogram import Bot
 from typing import List
-import ssl
-import certifi
 
 from notify_users import notify_all_users
 from parser.cache_io import read_json, validate_json, write_json
 from parser.districts_info_parser import parse_educational_directions
+from parser.http import get_session
 from tools.retry import retry as _retry
 
 logger = logging.getLogger(__name__)
@@ -45,9 +42,9 @@ FIRST_DISTRICT = "Авиакосмические технологии"
 
 async def fetch(url):
     async def _do():
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where()))) as session:
-            async with session.get(url) as response:
-                return await response.text()
+        session = get_session()
+        async with session.get(url) as response:
+            return await response.text()
     return await _retry(_do, name=url)
 
 
@@ -300,53 +297,60 @@ async def parse_district(url: str) -> dict:
     if not url:
         return {}
 
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where()))) as session:
-        async with session.get(url) as response:
-            if response.status != 200:
-                return {}
-            pdf_raw = await response.read()
-            pdf_file = io.BytesIO(pdf_raw)
-            text = ""
-            try:
-                with pdfplumber.open(pdf_file) as pdf:
-                    for page in pdf.pages:
-                        page_text = page.extract_text(x_tolerance=2)
-                        if page_text:
-                            text += page_text + "\n"
-            except Exception as e:
-                logger.error(f"Failed to parse PDF with pdfplumber: {e}")
-                return {}
+    session = get_session()
+    async with session.get(url) as response:
+        if response.status != 200:
+            return {}
+        pdf_raw = await response.read()
 
-            # Clean up text by splitting on any whitespace and rejoining with single spaces.
-            text = " ".join(text.split())
+    pdf_file = io.BytesIO(pdf_raw)
+    del pdf_raw
+    text_parts: List[str] = []
+    try:
+        import pdfplumber
 
-            # Insert space between a closing parenthesis and a capital letter,
-            # to separate concatenated items.
-            text = re.sub(r"\)(?=[А-Я])", ") ", text)
+        with pdfplumber.open(pdf_file) as pdf:
+            for page in pdf.pages:
+                page_text = page.extract_text(x_tolerance=2)
+                if page_text:
+                    text_parts.append(page_text)
+                page.close()
+    except Exception as e:
+        logger.error(f"Failed to parse PDF with pdfplumber: {e}")
+        return {}
 
-            regex = r"([0-9\.]*\s*[А-Яа-я][^()]*?)\s*\((направление\s*–\s*[^)]+)\)"
+    text = "\n".join(text_parts)
 
-            matches = re.findall(regex, text)
+    # Clean up text by splitting on any whitespace and rejoining with single spaces.
+    text = " ".join(text.split())
 
-            districts_str: List[str] = []
-            for match in matches:
-                name = match[0].strip()
-                name = re.sub(r"^[0-9\.\s]+", "", name)
-                direction = match[1].strip()
-                districts_str.append(f"{name} ({direction})")
+    # Insert space between a closing parenthesis and a capital letter,
+    # to separate concatenated items.
+    text = re.sub(r"\)(?=[А-Я])", ") ", text)
 
-            districts = {}
-            for el in districts_str:
-                dist = re.split(r"\s*\(\s*направление\s*–\s*", el.replace(")", ""))
-                if len(dist) > 1:
-                    districts[dist[1].strip()] = dist[0].strip()
+    regex = r"([0-9\.]*\s*[А-Яа-я][^()]*?)\s*\((направление\s*–\s*[^)]+)\)"
 
-            if FIRST_DISTRICT in districts and districts[FIRST_DISTRICT].count(": ") >= 2:
-                districts[FIRST_DISTRICT] = districts[FIRST_DISTRICT].split(": ")[2]
-            if FIRST_DISTRICT in districts and districts[FIRST_DISTRICT].startswith("1 "):
-                districts[FIRST_DISTRICT] = districts[FIRST_DISTRICT][2:]
+    matches = re.findall(regex, text)
 
-            return districts
+    districts_str: List[str] = []
+    for match in matches:
+        name = match[0].strip()
+        name = re.sub(r"^[0-9\.\s]+", "", name)
+        direction = match[1].strip()
+        districts_str.append(f"{name} ({direction})")
+
+    districts = {}
+    for el in districts_str:
+        dist = re.split(r"\s*\(\s*направление\s*–\s*", el.replace(")", ""))
+        if len(dist) > 1:
+            districts[dist[1].strip()] = dist[0].strip()
+
+    if FIRST_DISTRICT in districts and districts[FIRST_DISTRICT].count(": ") >= 2:
+        districts[FIRST_DISTRICT] = districts[FIRST_DISTRICT].split(": ")[2]
+    if FIRST_DISTRICT in districts and districts[FIRST_DISTRICT].startswith("1 "):
+        districts[FIRST_DISTRICT] = districts[FIRST_DISTRICT][2:]
+
+    return districts
 
 
 async def parse_all_districts() -> dict:
@@ -397,94 +401,97 @@ async def parse_spisok(url: str, is_spisok = False) -> dict:
 
     logger.info(f"Parsing dopusheni from {url}")
     try:
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where()))) as session:
-            async with session.get(url) as response:
-                if response.status != 200:
-                    logger.warning(
-                        f"Failed to fetch {url}, status: {response.status}"
-                    )
-                    return {}
-                pdf_raw = await response.read()
+        session = get_session()
+        async with session.get(url) as response:
+            if response.status != 200:
+                logger.warning(
+                    f"Failed to fetch {url}, status: {response.status}"
+                )
+                return {}
+            pdf_raw = await response.read()
 
         pdf_file = io.BytesIO(pdf_raw)
+        del pdf_raw
+        import pdfplumber
+
         with pdfplumber.open(pdf_file) as pdf:
-            data = []
+            region = None
+            peoples = []
             for page in pdf.pages:
                 tables = page.find_tables()
                 for table in tables:
-                    _data = table.extract()
-                    if _data:
-                        data.extend(_data)
-            region = None
-            peoples = []
-            for row in data:
-                if len(row) >= 3 and row[0] and not re.match(r'^\d+\.\s*$', str(row[0])) and all([not bool(row[i]) for i in range(1, len(row))]):
-                    if region:
-                        dopusheni_data[region] = peoples
-                    peoples = []
-                    region = row[0]
-                    if region.startswith("Образовательное направление"):
-                        region = region .split("«")[1].rsplit("»")[0].replace("\n", " ")
-                elif len(row) == 3 and (row[0] is not None and row[0].startswith("№") or row[1] == "ФИО" or row[2] is not None and row[2] == "Учреждение образования, класс"):
-                    continue
-                elif len(row) >= 3 and not row[0] and not row[1] and peoples:
-                    valid_row = [el for el in row if el]
-                    if len(valid_row) == 2:
-                        people = peoples[-1]
-                        if people is None:
-                            continue
-                        fio = " ".join((people["surname"], people["name"], people["patronymic"], valid_row[0]))
-                        school = people["education"]
-                        school = school if school else ""
-                        if people["class"]:
-                            school += f",\n{people['class']}"
-                        for number in range(9, 12):
-                            if valid_row[1].startswith(str(number)) and valid_row[1].endswith("класс"):
-                                school+=",\n"
-                        school+=valid_row[1]
-                        peoples[-1] = get_user(fio, school, is_spisok)
-                elif len(row) >= 3:
-                    new_row = [el for el in row if el]
-                    valid_row = []
-                    if len(new_row) > 3:
-                        for el in new_row:
-                            valid = True
-                            for elem in valid_row:
-                                if elem.startswith(el):
-                                    valid = False
-                            if valid:
-                                valid_row.append(el)
-                    else:
-                        valid_row = new_row
-                    if new_row and new_row[0].startswith("Образовательное направление"):
-                        if region:
-                            dopusheni_data[region] = peoples
-                        peoples = []
-                        region = new_row[1]
+                    rows = table.extract()
+                    if not rows:
                         continue
-                    if len(valid_row) >= 2 and valid_row[1] == "ФИО":
-                        continue
-                    if len(valid_row) == 3:
-                        peoples.append(get_user(valid_row[1], valid_row[2], is_spisok))
-                    elif len(valid_row) == 2:
-                        peoples.append(get_user(valid_row[0], valid_row[1], is_spisok))
-                    elif len(valid_row) == 1 and not row[0] and peoples:
-                        people = peoples[-1]
-                        if people is None:
+                    for row in rows:
+                        if len(row) >= 3 and row[0] and not re.match(r'^\d+\.\s*$', str(row[0])) and all([not bool(row[i]) for i in range(1, len(row))]):
+                            if region:
+                                dopusheni_data[region] = peoples
+                            peoples = []
+                            region = row[0]
+                            if region.startswith("Образовательное направление"):
+                                region = region .split("«")[1].rsplit("»")[0].replace("\n", " ")
+                        elif len(row) == 3 and (row[0] is not None and row[0].startswith("№") or row[1] == "ФИО" or row[2] is not None and row[2] == "Учреждение образования, класс"):
                             continue
-                        fio = " ".join((people["surname"], people["name"], people["patronymic"]))
-                        school = people["education"]
-                        if people["class"]:
-                            school += f",\n{people['class']}"
-                        for number in range(9, 12):
-                            if valid_row[0].startswith(str(number)) and valid_row[0].endswith("класс"):
-                                school+=",\n"
-                        school+=valid_row[0]
-                        peoples[-1] = get_user(fio, school, is_spisok)
-                    else:
-                        logger.warning(f"Unprocessed row: {row}")
-                else:
-                    logger.warning(f"Unprocessed row: {row}")
+                        elif len(row) >= 3 and not row[0] and not row[1] and peoples:
+                            valid_row = [el for el in row if el]
+                            if len(valid_row) == 2:
+                                people = peoples[-1]
+                                if people is None:
+                                    continue
+                                fio = " ".join((people["surname"], people["name"], people["patronymic"], valid_row[0]))
+                                school = people["education"]
+                                school = school if school else ""
+                                if people["class"]:
+                                    school += f",\n{people['class']}"
+                                for number in range(9, 12):
+                                    if valid_row[1].startswith(str(number)) and valid_row[1].endswith("класс"):
+                                        school+=",\n"
+                                school+=valid_row[1]
+                                peoples[-1] = get_user(fio, school, is_spisok)
+                        elif len(row) >= 3:
+                            new_row = [el for el in row if el]
+                            valid_row = []
+                            if len(new_row) > 3:
+                                for el in new_row:
+                                    valid = True
+                                    for elem in valid_row:
+                                        if elem.startswith(el):
+                                            valid = False
+                                    if valid:
+                                        valid_row.append(el)
+                            else:
+                                valid_row = new_row
+                            if new_row and new_row[0].startswith("Образовательное направление"):
+                                if region:
+                                    dopusheni_data[region] = peoples
+                                peoples = []
+                                region = new_row[1]
+                                continue
+                            if len(valid_row) >= 2 and valid_row[1] == "ФИО":
+                                continue
+                            if len(valid_row) == 3:
+                                peoples.append(get_user(valid_row[1], valid_row[2], is_spisok))
+                            elif len(valid_row) == 2:
+                                peoples.append(get_user(valid_row[0], valid_row[1], is_spisok))
+                            elif len(valid_row) == 1 and not row[0] and peoples:
+                                people = peoples[-1]
+                                if people is None:
+                                    continue
+                                fio = " ".join((people["surname"], people["name"], people["patronymic"]))
+                                school = people["education"]
+                                if people["class"]:
+                                    school += f",\n{people['class']}"
+                                for number in range(9, 12):
+                                    if valid_row[0].startswith(str(number)) and valid_row[0].endswith("класс"):
+                                        school+=",\n"
+                                school+=valid_row[0]
+                                peoples[-1] = get_user(fio, school, is_spisok)
+                            else:
+                                logger.warning(f"Unprocessed row: {row}")
+                        else:
+                            logger.warning(f"Unprocessed row: {row}")
+                page.close()
             if region and peoples:
                 dopusheni_data[region] = peoples
 

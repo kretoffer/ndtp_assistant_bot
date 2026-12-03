@@ -13,6 +13,9 @@ def get_db_connection(db_path="data/database.db"):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         _connection = sqlite3.connect(db_path, check_same_thread=False)
         _connection.row_factory = sqlite3.Row
+        _connection.execute("PRAGMA journal_mode=WAL")
+        _connection.execute("PRAGMA synchronous=NORMAL")
+        _connection.execute("PRAGMA busy_timeout=5000")
     return _connection
 
 
@@ -34,6 +37,14 @@ def init_db(topic_names: dict | None = None, group_settings: dict | None = None)
             surname TEXT,
             username TEXT
         )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_users_name_norm
+        ON users(replace(lower(name), 'ё', 'е'), replace(lower(surname), 'ё', 'е'))
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_users_surname_norm
+        ON users(replace(lower(surname), 'ё', 'е'))
     """)
 
     cursor.execute("""
@@ -85,7 +96,14 @@ def init_db(topic_names: dict | None = None, group_settings: dict | None = None)
 def add_user(id, username):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("INSERT OR IGNORE INTO users (id, username) VALUES (?, ?)", (id, username))
+    cursor.execute(
+        """
+        INSERT INTO users (id, username) VALUES (?, ?)
+        ON CONFLICT(id) DO UPDATE SET username = excluded.username
+        WHERE users.username IS NOT excluded.username
+        """,
+        (id, username),
+    )
     cursor.execute("INSERT OR IGNORE INTO subscriptions (id) VALUES (?)", (id,))
     conn.commit()
 
@@ -94,7 +112,8 @@ def check_username(id, username):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET username = ? WHERE id = ? AND username IS NOT ?", (username, id, username))
-    conn.commit()
+    if cursor.rowcount:
+        conn.commit()
 
 def update_user_name(user_id, name, surname):
     conn = get_db_connection()

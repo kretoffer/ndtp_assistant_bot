@@ -162,7 +162,8 @@ async def process_search_query(message: Message, state: FSMContext):
         shift_name = None
         shift_names = [s["name"] for s in shifts]
 
-    results, total = search_persons(query, shift_name=shift_name, lists="all")
+    page = 0
+    chunk, total = search_persons(query, shift_name=shift_name, lists="all", limit=PAGE_SIZE, offset=0)
 
     if total == 0:
         await message.answer(f"🔍 По запросу «{html.escape(query)}» ничего не найдено.")
@@ -171,8 +172,6 @@ async def process_search_query(message: Message, state: FSMContext):
 
     _store_search(message.from_user.id, shift_index, query, total)
 
-    page = 0
-    chunk = results[:PAGE_SIZE]
     text = _build_search_text(query, total, chunk, page, shift_names)
     markup = _build_search_markup(shift_index, total, page, chunk, 0)
 
@@ -207,19 +206,24 @@ async def search_page_handler(callback: CallbackQuery):
         shift_name = None
         shift_names = [s["name"] for s in shifts]
 
-    # Recompute instead of keeping thousands of parsed persons in a cache.
-    results, total = search_persons(query, shift_name=shift_name, lists="all")
+    # Recompute one page instead of keeping thousands of parsed persons in a cache.
+    start = page * PAGE_SIZE
+    chunk, total = search_persons(
+        query, shift_name=shift_name, lists="all", limit=PAGE_SIZE, offset=start
+    )
     if total == 0:
         await callback.message.answer("Результаты поиска устарели. Начните поиск заново.")
         await callback.answer()
         return
 
     pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
-    page = min(page, pages - 1)
+    if page >= pages:
+        page = pages - 1
+        start = page * PAGE_SIZE
+        chunk, total = search_persons(
+            query, shift_name=shift_name, lists="all", limit=PAGE_SIZE, offset=start
+        )
     _update_page(user_id, page)
-
-    start = page * PAGE_SIZE
-    chunk = results[start:start + PAGE_SIZE]
 
     text = _build_search_text(query, total, chunk, page, shift_names)
     markup = _build_search_markup(shift_index, total, page, chunk, start)
@@ -255,12 +259,14 @@ async def profile_handler(callback: CallbackQuery):
     else:
         shift_name = None
 
-    results, _ = search_persons(query, shift_name=shift_name, lists="all")
-    if idx >= len(results):
+    results, _ = search_persons(
+        query, shift_name=shift_name, lists="all", limit=1, offset=idx
+    )
+    if not results:
         await callback.answer("Ошибка: результат не найден.")
         return
 
-    result = results[idx]
+    result = results[0]
     person = result["person"]
     surname = person.get("surname") or "?"
     name = person.get("name") or "?"

@@ -20,6 +20,14 @@ def search_persons(
         return [], 0
 
     results = []
+    matched = 0
+    stop = None if limit is None else offset + limit
+
+    def _add(entry: dict) -> None:
+        nonlocal matched
+        if stop is None or offset <= matched < stop:
+            results.append(entry)
+        matched += 1
 
     def _search_in(data, list_type, sname):
         if not data:
@@ -32,7 +40,7 @@ def search_persons(
                     or query in (person.get("patronymic") or "").lower()
                     or query in (person.get("education") or "").lower()
                 ):
-                    results.append({
+                    _add({
                         "shift_name": sname,
                         "region": region,
                         "list_type": list_type,
@@ -62,16 +70,12 @@ def search_persons(
             if (query in (s.get("surname") or "").lower()
                 or query in (s.get("name") or "").lower()
                 or query in (s.get("patronymic") or "").lower()):
-                results.append({
+                _add({
                     "list_type": "distance",
                     "person": s,
                 })
 
-    total = len(results)
-    if limit is not None:
-        results = results[offset:offset + limit]
-
-    return results, total
+    return results, matched
 
 
 def get_person_profile(surname: str, name: str) -> dict | None:

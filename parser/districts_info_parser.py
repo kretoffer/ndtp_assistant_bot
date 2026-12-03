@@ -1,14 +1,13 @@
-import aiohttp
+import asyncio
 from bs4 import BeautifulSoup
 import logging
-import ssl
-import certifi
 import re
 
 from aiogram import Bot
 import parser
 
 from notify_users import notify_about_directions
+from parser.http import get_session
 from tools.retry import retry as _retry
 
 logger = logging.getLogger(__name__)
@@ -19,12 +18,11 @@ async def fetch_page(url):
     """Fetches the HTML content of a given URL asynchronously."""
     try:
         async def _do():
-            ssl_context = ssl.create_default_context(cafile=certifi.where())
-            async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
-                async with session.get(url) as response:
-                    response.raise_for_status()
-                    logger.info(f"Successfully fetched: {url}")
-                    return await response.text()
+            session = get_session()
+            async with session.get(url) as response:
+                response.raise_for_status()
+                logger.info(f"Successfully fetched: {url}")
+                return await response.text()
         return await _retry(_do, name=url)
     except Exception as e:
         logger.error(f"Error fetching {url}: {e}")
@@ -95,9 +93,15 @@ async def parse_educational_directions():
         return all_directions_data
 
     sub_page_infos = await parse_main_page(main_page_html)
+    semaphore = asyncio.Semaphore(3)
 
-    for info in sub_page_infos:
-        direction_title, direction_data = await process_sub_page(info['url'], info['title'])
+    async def _load(info):
+        async with semaphore:
+            return info, await process_sub_page(info['url'], info['title'])
+
+    results = await asyncio.gather(*(_load(info) for info in sub_page_infos))
+
+    for info, (direction_title, direction_data) in results:
         if direction_title and direction_data:
             all_directions_data[direction_title] = direction_data
         else:

@@ -1,14 +1,11 @@
-import aiohttp
 import logging
 import re
-import ssl
-import certifi
 
 from typing import Any
-from docx import Document
 import io
 
 from parser.cache_io import read_json, validate_json, write_json
+from parser.http import get_session
 from tools.retry import retry as _retry
 
 logger = logging.getLogger(__name__)
@@ -68,11 +65,10 @@ def _parse_direction_field(raw: str) -> tuple[str, str]:
 
 async def fetch_page(url: str) -> str | None:
     async def _do():
-        ssl_context = ssl.create_default_context(cafile=certifi.where())
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
-            async with session.get(url) as response:
-                response.raise_for_status()
-                return await response.text()
+        session = get_session()
+        async with session.get(url) as response:
+            response.raise_for_status()
+            return await response.text()
     try:
         return await _retry(_do, name=url)
     except Exception as e:
@@ -95,15 +91,17 @@ async def fetch_docx_url() -> str | None:
 
 
 async def parse_distance_docx(url: str) -> list[dict[str, Any]]:
-    ssl_context = ssl.create_default_context(cafile=certifi.where())
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session:
-        async with session.get(url) as response:
-            if response.status != 200:
-                logger.error(f"Failed to download docx: {response.status}")
-                return []
-            content = await response.read()
+    session = get_session()
+    async with session.get(url) as response:
+        if response.status != 200:
+            logger.error(f"Failed to download docx: {response.status}")
+            return []
+        content = await response.read()
+
+    from docx import Document
 
     doc = Document(io.BytesIO(content))
+    del content
     result = []
     for table in doc.tables:
         for ri, row in enumerate(table.rows):
@@ -168,10 +166,11 @@ async def parse_and_save_distance():
         logger.warning("Parsed 0 distance students")
 
 
-def init_distance_parser(data_path: str):
+def init_distance_parser(data_path: str) -> bool:
     global _dists_data_path
     _dists_data_path = data_path
     try:
         validate_json(data_path)
+        return True
     except FileNotFoundError:
-        pass
+        return False

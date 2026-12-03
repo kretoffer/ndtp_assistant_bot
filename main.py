@@ -24,6 +24,7 @@ from handlers import (
 from parser import init_parser, parse_and_compare
 from parser.districts_info_parser import parse_and_compare_districts
 from parser.distance_parser import init_distance_parser, parse_and_save_distance
+from parser.http import close_session
 from tools.search_cache import setup as setup_search_cache, cleanup_expired
 from tools.feed_reminder import check_and_send_reminders
 from logger import setup_logging
@@ -42,14 +43,15 @@ async def on_startup(dispatcher: Dispatcher):
         dispatcher["config"].spiski_data_path,
         dispatcher["config"].districts_info_path
     )
-    init_distance_parser(dispatcher["config"].dists_data_path)
-    asyncio.ensure_future(parse_and_save_distance())
+    if not init_distance_parser(dispatcher["config"].dists_data_path):
+        asyncio.ensure_future(parse_and_save_distance())
 
 
 async def on_shutdown(dispatcher: Dispatcher):
     scheduler = dispatcher.get("scheduler")
     if scheduler is not None:
         scheduler.shutdown(wait=False)
+    await close_session()
     close_db_connection()
 
 
